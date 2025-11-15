@@ -13,3 +13,18 @@ The timeline builds the stand, then the glass, then pours the snow, then raises
 the cabin log by log, and shakes it every sixteen seconds once it's done. Nothing
 is animated that isn't in the build order, so what's on screen is always a prefix
 of the point array.
+
+## run
+
+    pip install -r requirements.txt
+    python snow_globe.py
+
+Python 3.10+. Frame time is clamped to 1/15s so a stall doesn't teleport the
+timeline.
+
+## controls
+
+    space   pause
+    r       restart
+    s       screenshot to the working directory
+    esc     quit

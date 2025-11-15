@@ -458,3 +458,463 @@ def build():
     th = rng.random(500) * TAU
     lid = np.stack([np.cos(th) * rr, 0 * th, np.sin(th) * rr], 1)
     q.add(crown + lid * 0.064, UP, [0.13, 0.13, 0.16], CLOTH, t1 + 0.1, centre=crown, pop=True)
+    q.add(crown + lid * 0.038 + [0, 0.062, 0], UP, [0.13, 0.13, 0.16], CLOTH, t1 + 0.1, centre=crown, pop=True)
+    twigs = []
+    for g, sgn in enumerate((-1, 1)):
+        a = c1 + sgn * side * r1 * 0.95
+        b = a + unit(sgn * side + 0.55 * UP) * 0.12
+        twigs.append((a, b))
+        q.add(a + (b - a) * np.linspace(0, 1, 14)[:, None], UP, np.array([0.55, 0.34, 0.18]), MARK, t1 + 0.2,
+              centre=a, glyph=C("-"), group=g, tag=TWIG, pop=True)
+
+    return q.build(), np.array(lights), np.array(twigs)
+
+
+def pine(q, rng, cx, cz, h, t0, t1):
+    # built like the Christmas tree (tip at 1.22, ground at -1.12) and scaled down into place
+    k = h / 2.34
+    to = lambda p: np.stack([cx + 0.72 * k * p[:, 0], FLOOR_Y + k * (p[:, 1] + 1.12), cz + 0.72 * k * p[:, 2]], 1)
+    grow = lambda y: t0 + (t1 - t0) * np.clip((y + 1.12) / 2.34, 0, 1)
+    env = lambda y: 0.93 * np.clip((1.22 - np.asarray(y, float)) / 2.14, 0, 1) ** 0.92 + 0.02
+    for i, y in enumerate(np.linspace(-0.90, 1.16, 13)):
+        u = (y + 0.92) / 2.14
+        R = env(y) + 0.05
+        nb = int(5 + 8 * (1 - u))
+        for b in range(nb):
+            a = TAU * (b + 0.5 * rng.random()) / nb + i * 0.77
+            L = R * rng.uniform(0.85, 1.08)
+            n = int(6 + 55 * L)
+            s = rng.random(n) ** 0.65
+            d = np.array([np.cos(a), 0, np.sin(a)])
+            sd = np.array([-np.sin(a), 0, np.cos(a)])
+            sl = s * L
+            p = d * sl[:, None] + sd * ((0.03 + 0.10 * s) * rng.normal(0, 1, n))[:, None]
+            p[:, 1] = y + 0.06 * sl - 0.20 * sl ** 2 + 0.015 * rng.normal(0, 1, n)
+            nrm = unit(d * 0.75 + np.array([0, 0.55, 0]) + 0.3 * rng.normal(0, 1, (n, 3)))
+            ao = (0.30 + 0.70 * s ** 1.3) * rng.uniform(0.75, 1.1, n)
+            snow = (s > 0.5) & (rng.random(n) < 0.07 * s) & (nrm[:, 1] > 0.5)
+            green = np.array([0.10, 0.46, 0.20]) + np.array([0.10, 0.34, 0.14]) * rng.random((n, 1))
+            app = grow(y) + 0.3 * s
+            q.add(to(p[~snow]), nrm[~snow], green[~snow], PINE, app[~snow], base=ao[~snow], spark=True)
+            q.add(to(p[snow]), nrm[snow], SNOW_INK, PSNOW, app[snow])
+            late = (s > 0.35) & (rng.random(n) < 0.14) & (nrm[:, 1] > 0.3) & ~snow     # more snow after the shake
+            q.add(to(p[late] + [0, 0.04, 0]), nrm[late], SNOW_INK, PSNOW, T_SHAKE + 1.5 + 7 * rng.random(late.sum()))
+    m = 600                                     # a dark core, so nothing shows through
+    y = -0.92 + 2.0 * rng.random(m)
+    phi = rng.random(m) * TAU
+    r = 0.6 * env(y)
+    q.add(to(np.stack([np.cos(phi) * r, y, np.sin(phi) * r], 1)), np.stack([np.cos(phi), 0.3 + 0 * y, np.sin(phi)], 1),
+          np.array([0.08, 0.36, 0.16]), PINE, grow(y), base=0.7)
+    m = 160
+    y, phi = -1.12 + rng.random(m) * 0.3, rng.random(m) * TAU
+    n = np.stack([np.cos(phi), 0 * y, np.sin(phi)], 1)
+    q.add(to(n * 0.09 + np.stack([0 * y, y, 0 * y], 1)), n, np.array([0.42, 0.26, 0.14]), PINE, grow(y))
+
+
+_cols, LIGHTS, TWIGS = build()
+_order = np.argsort(_cols[5], kind="stable")    # in the order they appear: what is shown is always a prefix
+CEN, OFF, N0, RGB, PART, APPEAR, BASE_LUM, GLYPH, GROUP, TAG, POP, SPARK = (c[_order] for c in _cols)
+POS = CEN + OFF
+AMB_P, DIF_P, SPK_P, FLASHY_P = AMB[PART], DIF[PART], SPK[PART], FLASHY[PART]
+SHINY = {p: np.flatnonzero((SPK_P > 0) & (POW[PART] == p)) for p in (8, 16, 24)}
+TAGGED = {k: np.flatnonzero(TAG == k) for k in (PANE, MUNTIN, LANTERN, CARROT, TWIG, GLINT, BULB, FOOT)}
+GLINT_SPEED = 2 + 3 * ((np.arange(len(POS)) * 0.618) % 1)
+GLINT_PHASE = (np.arange(len(POS)) * 2.39996) % TAU
+
+
+def upto(idx, n):
+    return idx[:np.searchsorted(idx, n)]
+
+
+def light_warmth():
+    # how much of the warm window light falls on each point (it moves with the cabin, so once)
+    w = np.zeros(len(POS))
+    for L in LIGHTS:
+        d = L - POS
+        d2 = (d * d).sum(1)
+        w += np.exp(-d2 / 0.05) * np.clip((N0 * unit(d)).sum(1) + 0.25, 0, 1.25)
+    # each window also lays a pool of light on the snow in front of it, widening as it goes out
+    on = np.flatnonzero((PART == SNOW) & (POS[:, 1] > FLOOR_Y - 0.03))
+    for wall, a0, a1, b0, b1, kind in OPENINGS:
+        if kind != "window":
+            continue
+        c, along, out, _ = WALLS[wall]
+        rel = POS[on] - c - [0, 0, CABIN_Z]
+        d = rel @ out - LOG_R                                   # how far out from the wall
+        side = np.abs(rel @ along - (a0 + a1) / 2)              # how far to the side of the window's middle
+        half = (a1 - a0) / 2 * (1 + 1.6 * np.clip(d, 0, None) / 0.3) + 0.01
+        w[on] += 1.0 * smooth(d / 0.03) * (1 - smooth((d - 0.10) / 0.24)) * (1 - smooth((side - half) / 0.03))
+    return np.clip(w, 0, 1.4) * WARMS[PART]
+
+
+WARMTH = light_warmth()
+WARM_AT = np.flatnonzero(WARMTH > 0.01)
+
+# camera: a little above the globe, looking down into it
+EYE, TARGET = np.array([0.0, 0.65, 5.0]), np.array([0.0, -0.30, 0.0])
+FWD = unit(TARGET - EYE)
+RIGHT = unit(np.cross(FWD, [0, 1.0, 0]))
+UPC = np.cross(RIGHT, FWD)
+BASIS = np.stack([RIGHT, UPC, FWD])             # world -> camera axes
+EYE_CAM = BASIS @ EYE
+ZOOM = 3.5
+VIEW = unit(EYE - TARGET)
+KEY = unit([-0.50, 0.70, 0.45])                 # the moon
+HALF = unit(KEY + VIEW)
+
+
+def to_cam(p):
+    return p @ BASIS.T - EYE_CAM
+
+
+def project_cam(cam, cols, rows, aspect):
+    z = cam[..., 2]
+    zz = np.maximum(z, 0.2)
+    return (0.5 + cam[..., 0] / zz * ZOOM * 0.5) * cols, (0.5 - cam[..., 1] / zz * ZOOM * 0.5 * aspect) * rows, z
+
+
+# the turntable, and the shake
+
+def shake_age(t):
+    return None if t < T_SHAKE else (t - T_SHAKE) % SHAKE_EVERY
+
+
+def yaw_at(t):
+    # the turntable: the door faces us as the lights come on and it keeps turning; at T_UNTURN[0]
+    # it reverses (over a short, smooth turn-round) and winds back at the very same speed, so the
+    # cabin is square on to us again exactly at T_UNTURN[1]; it holds there, then turns on again.
+    # (back at the same speed: T_UNTURN[1] = 2 * T_UNTURN[0] - T_LIGHTS)
+    t = np.asarray(t, float)
+    w = TURN_ROUND
+    start = SPIN * (T_UNTURN[0] - w / 2 - T_LIGHTS)             # where it is when the turn-round begins
+    u = np.clip((t - (T_UNTURN[0] - w / 2)) / w, 0, 1)
+    turning = start + SPIN * w * (u - 2 * (u ** 3 - u ** 4 / 2))   # speed goes smoothly from +SPIN to -SPIN
+    back = np.where(t < T_UNTURN[0] + w / 2, turning, start - SPIN * (t - T_UNTURN[0] - w / 2))
+    tau = np.clip((t - T_RESUME) / 2.0, 0, 1)
+    onward = SPIN * (2.0 * (tau ** 3 - tau ** 4 / 2) + np.maximum(t - T_RESUME - 2.0, 0))
+    yaw = np.where(t < T_UNTURN[0] - w / 2, SPIN * (t - T_LIGHTS), np.where(t < T_UNTURN[1], back, 0.0))
+    return np.where(t < T_RESUME, yaw, onward)
+
+
+def transform(t):
+    # model -> world: turned on the turntable, then rocked about the bottom of the stand
+    yaw = float(yaw_at(t))
+    c, s = np.cos(yaw), np.sin(yaw)
+    R = np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]])
+    a = shake_age(t)
+    tilt = 0.0 if a is None else float(0.11 * np.sin(TAU * 1.6 * a) * np.exp(-1.9 * a) * smooth(a / 0.06))
+    ct, st = np.cos(tilt), np.sin(tilt)
+    T = np.array([[ct, -st, 0], [st, ct, 0], [0, 0, 1]])
+    return T @ R, PIVOT - T @ PIVOT, T, yaw
+
+
+def scene(t, cols, rows, aspect):
+    # everything that has appeared by now: the points are stored in the order they appear, so
+    # it is the first nv of them, and the ones that have only just appeared are at the end
+    M, shift, T, yaw = transform(t)
+    nv = int(np.searchsorted(APPEAR, t, side="right"))
+    new = np.arange(int(np.searchsorted(APPEAR, t - FLASH - 0.25)), nv)
+    age = t - APPEAR[new]
+    key_m, half_m = M.T @ KEY, M.T @ HALF
+    A, b = BASIS @ M, BASIS @ shift - EYE_CAM
+    cam = POS[:nv] @ A.T + b
+    pop = POP[new]
+    if pop.any():                                               # new things pop out from their middle, a little big at first
+        g = smooth(age[pop] / 0.2) * (1 + 0.35 * np.clip(1 - age[pop] / FLASH, 0, 1) ** 2)
+        k = new[pop]
+        cam[k] = (CEN[k] + OFF[k] * g[:, None]) @ A.T + b
+    n = N0[:nv]
+    diff = np.clip(n @ key_m, 0, 1)
+    shine = np.clip(n @ half_m, 0, 1)
+    lum = BASE_LUM[:nv] * (AMB_P[:nv] + DIF_P[:nv] * diff)
+    s2 = shine * shine
+    s8 = s2 * s2
+    s8 *= s8
+    s16 = s8 * s8
+    for p, pw in ((8, s8), (16, s16), (24, s16 * s8)):
+        s = upto(SHINY[p], nv)
+        lum[s] += SPK_P[s] * pw[s]
+    rgb = RGB[:nv].copy()
+    glyph = GLYPH[:nv].copy()
+
+    # the windows: dark glass under the moon, until the lights come on warm, with the fire flickering
+    lit = float(smooth((t - T_LIGHTS) / 0.4))
+    hot = float(np.clip(1 - (t - T_LIGHTS) / FLASH, 0, 1) ** 2) if t >= T_LIGHTS else 0.0
+    m = upto(TAGGED[PANE], nv)
+    if len(m):
+        win = GROUP[m]
+        fire = 0.85 + 0.10 * np.sin(t * 7.1 + win * 1.7) + 0.06 * np.sin(t * 17.3 + win * 4.1)
+        ink = NIGHT_PANE + (WARM - NIGHT_PANE) * lit
+        rgb[m] = ink + (WHITE - ink) * hot
+        lum[m] = (0.55 + 0.5 * shine[m] ** 20) * (1 - lit) + (1.05 + 0.25 * fire) * lit + 0.5 * hot
+    m = upto(TAGGED[MUNTIN], nv)
+    rgb[m], lum[m] = [0.50, 0.30, 0.16], 0.75 + 0.25 * hot
+    m = upto(TAGGED[LANTERN], nv)
+    rgb[m] = rgb[m] + (WARM - rgb[m]) * lit
+    lum[m] = 0.55 + 0.8 * lit
+
+    # the warm light from the windows falls on the snow and the trees round the cabin
+    if lit > 0:
+        m = upto(WARM_AT, nv)
+        w = WARMTH[m] * lit * (0.92 + 0.05 * np.sin(t * 7.1) + 0.03 * np.sin(t * 17.3))
+        lum[m] += 0.65 * w
+        rgb[m] += (WARM - rgb[m]) * np.clip(1.1 * w, 0, 0.8)[:, None]
+
+    # the snowman's nose points the way he faces, his arms the way they reach
+    m = upto(TAGGED[CARROT], nv)
+    glyph[m] = C(">") if (M @ FACE) @ RIGHT > 0 else C("<")
+    m = upto(TAGGED[TWIG], nv)
+    if len(m):
+        ends = to_cam(TWIGS @ M.T + shift)
+        dx = ends[:, 1, 0] / ends[:, 1, 2] - ends[:, 0, 0] / ends[:, 0, 2]
+        dy = ends[:, 1, 1] / ends[:, 1, 2] - ends[:, 0, 1] / ends[:, 0, 2]
+        glyph[m] = slope_char(dx, dy / aspect)[GROUP[m]]
+
+    # fairy lights: each pops on, then twinkles at its own pace
+    m = upto(TAGGED[BULB], nv)
+    if len(m):
+        ph = GROUP[m] * 2.39996
+        k = (0.6 + 0.6 * np.clip(np.sin(t * (1.5 + ph % 2) + ph * 7), 0, 1) ** 2) * smooth((t - APPEAR[m]) / 0.3)
+        lum[m] = k
+        glyph[m] = np.where(k > 1.0, C("@"), np.where(k > 0.8, C("O"), C("o")))
+
+    # footprints: little hollows in shadow, until the snow from the shake fills them in, one by one
+    m = upto(TAGGED[FOOT], nv)
+    if len(m):
+        filled = t > T_SHAKE + 3.0 + 5.0 * ((GROUP[m] * 0.618) % 1)
+        glyph[m[filled]] = -1
+        k = m[~filled]
+        lum[k] *= 0.6
+        rgb[k] = rgb[k] * [0.55, 0.62, 0.85]
+
+    # glints in the snow
+    m = upto(TAGGED[GLINT], nv)
+    on = m[np.sin(t * GLINT_SPEED[m] + GLINT_PHASE[m]) > 0.95]
+    glyph[on], lum[on], rgb[on] = C("*"), 1.2, WHITE
+
+    # the growing edge throws white sparks, and everything new flashes white and cools
+    m = new[SPARK[new] & (age < 0.12)]
+    glyph[m], lum[m], rgb[m] = C("*"), 1.25, WHITE
+    # each thing that pops in comes as a white-hot blob and cools to its own colour; the things
+    # that grow only warm up a little
+    f = np.clip(1 - age / FLASH, 0, 1) ** 2 * np.where(pop, 1.0, 0.6 * FLASHY_P[new])
+    m = new[f > 0]
+    f = f[f > 0]
+    hot_pop = POP[m]
+    rgb[m] += (WHITE - rgb[m]) * f[:, None]
+    lum[m] += np.where(hot_pop, 1.3, 0.5) * f
+
+    flares = []
+    if hot > 0.05:
+        for p in LIGHTS:
+            flares.append((p @ M.T + shift, int(3 + 6 * hot), 1.3 * hot, WHITE, "force"))
+    if lit > 0:                                                 # the lantern by the door
+        flares.append((LIGHTS[0] @ M.T + shift, 2, 0.5 * lit, WARM, False))
+
+    sx, sy, z = project_cam(cam, cols, rows, aspect)
+    info = {"deg": float(np.degrees(yaw) % 360), "lights": int((APPEAR[TAGGED[BULB]] <= t).sum() // 12)}
+    return (sx, sy, z, lum, rgb, PART[:nv], glyph), flares, M, shift, T, info
+
+
+_HASH = {}
+
+
+def HASH(rows, cols):
+    if (rows, cols) not in _HASH:
+        r, c = np.mgrid[0:rows, 0:cols]
+        _HASH[rows, cols] = (r * 7919 + c * 104729) % 9973
+    return _HASH[rows, cols]
+
+
+def bodies(sx, sy, z, lum, rgb, part, glyph, cols, rows, t):
+    # nearest point per cell; outlines where a part meets empty space or another part further
+    # back; points with their own glyph (logs, tiles, panes, stones) keep it; the rest is
+    # filled with letters chosen by brightness
+    ok = np.flatnonzero((sx >= 0) & (sx < cols) & (sy >= 0) & (sy < rows) & (z > 0.3))
+    if len(ok) == 0:
+        return np.zeros((rows, cols), int), np.zeros((rows, cols, 3)), np.full((rows, cols), np.inf)
+    cell = sy[ok].astype(int) * cols + sx[ok].astype(int)
+    order = np.argsort(-z[ok])
+    gi = np.full(rows * cols, -1)
+    gi[cell[order]] = ok[order]
+    gi = gi.reshape(rows, cols)
+    body = gi >= 0
+    g = np.maximum(gi, 0)
+    prt = np.where(body, part[g], -1)
+    dep = np.where(body, z[g], np.inf)
+    own = np.where(body, glyph[g], -1)
+    solid = body & (own < 0) & OUTLINED[np.maximum(prt, 0)]
+    pp, pd = np.pad(prt, 1, constant_values=-1), np.pad(dep, 1, constant_values=np.inf)
+    edge = np.zeros_like(body)
+    gx, gy = np.zeros((rows, cols)), np.zeros((rows, cols))
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            if dx == dy == 0:
+                continue
+            nb, nz = pp[1 + dy:rows + 1 + dy, 1 + dx:cols + 1 + dx], pd[1 + dy:rows + 1 + dy, 1 + dx:cols + 1 + dx]
+            other = (nb >= 0) & (nb != prt)
+            seam = HARD[np.maximum(prt, 0)] & other & HARD[np.maximum(nb, 0)] & (prt < nb)
+            out = solid & ((nb < 0) | (other & (nz > dep + 0.035)) | seam)
+            gx += dx * out
+            gy += dy * out
+            if dx == 0 or dy == 0:
+                edge |= out
+    h = HASH(rows, cols)
+    L = np.where(body, lum[g], 0.0)
+    level = np.clip((L * 3.0).astype(int), 0, 3)
+    inside = FILL[POOL[np.maximum(prt, 0)], level, (h + (t * 1.5 + h % 11).astype(int)) % 12]
+    char = np.where(body, np.where(own >= 0, own, np.where(edge, outline_letter(gx, gy), inside)), 0)
+    bright = np.where(own >= 0, L, np.where(edge, np.maximum(0.85, L), np.clip(0.45 + 0.55 * L / 0.9, 0.45, 1.0)))
+    col = np.where(body[..., None], rgb[g] * np.minimum(bright, 1.4)[..., None], 0.0)
+    return char, col, dep
+
+
+def put(char, col, y, x, ch, rgb, k):
+    if 0 <= y < char.shape[0] and 0 <= x < char.shape[1]:
+        char[y, x], col[y, x] = C(ch), np.asarray(rgb) * k
+
+
+def rays(char, col, cy, cx, reach, rgb, strength=1.0, force=False):
+    # a four-pointed flare: long arms sideways and up/down, short diagonals (force: over anything)
+    rows, cols = char.shape
+    for dist in range(1, reach + 1):
+        fade = (1 - dist / (reach + 1)) * strength
+        arms = [(0, 1, "-"), (0, -1, "-"), (1, 0, "|"), (-1, 0, "|")]
+        if dist <= reach // 2:
+            arms += [(1, 1, "\\"), (-1, -1, "\\"), (1, -1, "/"), (-1, 1, "/")]
+        for dy, dx, ch in arms:
+            yy, xx = cy + dy * dist, cx + dx * dist * (2 if dy == 0 else 1)
+            k = fade * (0.7 if dx and dy else 1.0)
+            if 0 <= yy < rows and 0 <= xx < cols and (force or col[yy, xx].max() < k):
+                char[yy, xx], col[yy, xx] = C(ch), np.asarray(rgb) * k
+    put(char, col, cy, cx, "*", rgb, 1.3 * strength)
+
+
+def dots(char, col, dep, p, glyph, rgb, k, cols, rows, aspect):
+    # loose points of light, hidden where something solid is in front of them
+    sx, sy, z = project_cam(to_cam(p), cols, rows, aspect)
+    ix, iy = np.floor(sx).astype(int), np.floor(sy).astype(int)
+    ok = np.flatnonzero((ix >= 0) & (ix < cols) & (iy >= 0) & (iy < rows) & (k > 0.05))
+    ok = ok[z[ok] < dep[iy[ok], ix[ok]]]
+    ok = ok[np.argsort(k[ok])]                                  # the brightest drawn last
+    char[iy[ok], ix[ok]] = glyph[ok]
+    col[iy[ok], ix[ok]] = rgb[ok] * k[ok, None]
+    return len(ok)
+
+
+# snowflakes: a few always drifting down; on every shake hundreds are thrown up off the
+# ground, swirl round the globe and settle again, slowly
+
+N_CALM, N_SHAKEN = 150, 700
+CALM = np.random.default_rng(3).random((N_CALM, 5))
+SHAKEN = np.random.default_rng(4).random((N_SHAKEN, 6))
+FLAKE_GLYPH = np.array([C("."), C("+"), C("*")])
+FLAKE_INK = np.array([0.86, 0.93, 1.00])
+
+
+def in_globe(ang, rf, y):
+    rad = rf * np.sqrt(np.clip(0.94 ** 2 - y * y, 0, None))
+    return np.stack([np.cos(ang) * rad, y, np.sin(ang) * rad], 1)
+
+
+def flakes(t):
+    out = []
+    if t > T_GROUND[1]:
+        c = CALM
+        top = 0.88
+        span = top - FLOOR_Y
+        fall = (t * (0.045 + 0.06 * c[:, 2]) + c[:, 3] * span) % span
+        y = top - fall
+        p = in_globe(c[:, 0] * TAU + 0.3 * np.sin(0.4 * t + c[:, 4] * TAU), 0.95 * np.sqrt(c[:, 1]), y)
+        k = (0.30 + 0.60 * c[:, 2] ** 2) * smooth(fall / 0.12) * smooth((span - fall) / 0.04) \
+            * smooth((t - T_GROUND[1]) / 1.0)
+        out.append((p, c[:, 2], k))
+    a = shake_age(t)
+    if a is not None:
+        s = SHAKEN
+        lift = 0.35 + 0.45 * s[:, 5]
+        peak = FLOOR_Y + 0.08 + (0.84 - FLOOR_Y - 0.08) * s[:, 1] ** 0.8
+        v = 0.045 + 0.085 * s[:, 2]
+        rise = 1 - (1 - np.clip(a / lift, 0, 1)) ** 3
+        y = np.where(a < lift, FLOOR_Y + (peak - FLOOR_Y) * rise, peak - v * (a - lift))
+        swirl = 5.5 * (1 - np.exp(-a / 1.2)) * (0.6 + 0.6 * s[:, 4])
+        ang = s[:, 0] * TAU + swirl + 0.25 * np.sin(0.7 * a + s[:, 3] * TAU)
+        rf = np.clip(0.22 + 0.74 * s[:, 3] + 0.08 * np.sin(1.3 * a + s[:, 4] * 9), 0, 0.98)
+        p = in_globe(ang, rf, np.maximum(y, FLOOR_Y))
+        k = (0.30 + 0.65 * s[:, 2] ** 2) * smooth((y - FLOOR_Y) / 0.05) * smooth(a / 0.15 + 0.3)
+        out.append((p, s[:, 2], k))
+    return out
+
+
+# smoke: puffs from the chimney that rise, spread, drift and thin out before the glass
+
+PUFF_EVERY, PUFF_LIFE = 0.10, 4.0               # a puff every 0.1 s, each living 4 s
+SMOKE_INK = np.array([0.84, 0.88, 0.96])        # brighter than the snow, so it reads against the stars
+SMOKE_DENSITY = 0.90                            # how solid each puff is (max brightness)
+SMOKE_GLYPH = np.array([C("."), C("o"), C("O"), C("o"), C(".")])
+
+
+def smoke(t):
+    if t < T_SMOKE:
+        return []
+    k = np.arange(max(0, int((t - T_SMOKE - PUFF_LIFE) / PUFF_EVERY)), int((t - T_SMOKE) / PUFF_EVERY) + 1)
+    born = T_SMOKE + k * PUFF_EVERY
+    age = t - born
+    k, born, age = k[(age >= 0) & (age < PUFF_LIFE)], born[(age >= 0) & (age < PUFF_LIFE)], age[(age >= 0) & (age < PUFF_LIFE)]
+    if len(k) == 0:
+        return []
+    yaw = yaw_at(born)                                          # where the chimney was when it left
+    cz = CHIM_Z + CABIN_Z
+    ox, oz = CHIM_X * np.cos(yaw) + cz * np.sin(yaw), -CHIM_X * np.sin(yaw) + cz * np.cos(yaw)
+    rnd = (np.stack([k * 0.618, k * 0.414, k * 0.732], 1) % 1.0)
+    spread = 0.03 + 0.08 * age                                  # the column opens out as it rises
+    pts, glyph, fade = [], [], []
+    for off in (-1, 0, 1):                                      # three strands, so it reads as a cloud, not a thread
+        x = ox + 0.07 * age + 0.04 * np.sin(1.3 * age + rnd[:, 0] * TAU) + off * spread * (0.5 + rnd[:, 1])
+        y = CHIM_TOP + 0.03 + 0.17 * age - 0.009 * age * age
+        z = oz + 0.04 * np.cos(1.1 * age + rnd[:, 2] * TAU) + 0.03 * off * np.sin(0.7 * age + rnd[:, 1] * TAU)
+        p = np.stack([x, y, z], 1)
+        f = smooth(age / 0.3) * (1 - age / PUFF_LIFE) * smooth((0.90 - np.linalg.norm(p, axis=1)) / 0.12)
+        pts.append(p), fade.append(SMOKE_DENSITY * f * (1 if off == 0 else 0.8))
+        glyph.append(SMOKE_GLYPH[np.clip((age / PUFF_LIFE * 5).astype(int), 0, 4)])
+    return [(np.concatenate(pts), np.concatenate(glyph), np.tile(SMOKE_INK, (3 * len(k), 1)),
+             np.concatenate(fade))]
+
+
+# the glass is drawn by two strands of light that swirl up round it from the stand to the top,
+# like the garland going up the Christmas tree; each point of the strand glitters as it passes
+
+GLASS_FOOT, TURNS = -0.83, 2.0                  # where the glass comes out of the stand; how many times round
+
+
+def make_swirl():
+    g = fib_sphere(16000) * R_GLASS
+    g = g[g[:, 1] > GLASS_FOOT]
+    u = (g[:, 1] - GLASS_FOOT) / (R_GLASS - GLASS_FOOT)
+    phi = (np.arctan2(g[:, 2], g[:, 0]) / TAU) % 1
+    pts, when = [], []
+    for strand in (0.0, 0.5):
+        w = u * TURNS - ((phi + strand) % 1)                    # how many times round the strand is at this height
+        near = np.abs(w - np.round(w)) < 0.035
+        pts.append(g[near])
+        when.append(np.clip((np.round(w[near]) + (phi[near] + strand) % 1) / TURNS, 0, 1))
+    when = np.concatenate(when)
+    return np.concatenate(pts), T_GLASS[0] + (T_GLASS[1] - T_GLASS[0]) * when
+
+
+SWIRL, SWIRL_T = make_swirl()
+SWIRL_LIFE = 0.6                                # how long the strands take to fade once the glass is whole
+
+
+def swirl(t, M, shift):
+    # the strands stay wound round the glass like tinsel, glittering, until the glass is whole
+    out = 1 - smooth((t - T_GLASS[1]) / SWIRL_LIFE)
+    age = t - SWIRL_T
+    live = np.flatnonzero(age >= 0)
+    if len(live) == 0 or out <= 0:
+        return []
+    a = age[live]
+    p = SWIRL[live] @ M.T
+    facing = 0.35 + 0.65 * np.clip(0.5 + 0.5 * (p @ VIEW), 0, 1)     # the far side of the glass is dimmer
+    sparkle = np.clip(np.sin(t * 5 + live * 2.39996), 0, 1) ** 12
+    head = a < 0.12

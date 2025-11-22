@@ -918,3 +918,156 @@ def swirl(t, M, shift):
     facing = 0.35 + 0.65 * np.clip(0.5 + 0.5 * (p @ VIEW), 0, 1)     # the far side of the glass is dimmer
     sparkle = np.clip(np.sin(t * 5 + live * 2.39996), 0, 1) ** 12
     head = a < 0.12
+    glyph = np.where(head | (sparkle > 0.5), C("*"), C("+"))
+    rgb = WHITE + (GOLD - WHITE) * smooth(a / 0.3)[:, None]
+    k = np.where(head, 1.4, 0.55 + 0.6 * sparkle) * facing * out
+    return [(p + shift, glyph, rgb, k)]
+
+
+# the glass: one ray per cell against the sphere. Its rim is an outline, there is a little
+# light in its edge, and a crescent of light inside the rim, upper left
+
+_RAYS = {}
+
+
+def cell_rays(cols, rows, aspect):
+    if (cols, rows) not in _RAYS:
+        x = ((np.arange(cols) + 0.5) / cols - 0.5) * 2 / ZOOM
+        y = (0.5 - (np.arange(rows) + 0.5) / rows) * 2 / (ZOOM * aspect)
+        X, Y = np.meshgrid(x, y)
+        _RAYS[cols, rows] = unit(np.stack([X, Y, np.ones_like(X)], -1))
+    return _RAYS[cols, rows]
+
+
+def globe_cells(centre, cols, rows, aspect):
+    D = cell_rays(cols, rows, aspect)
+    b = D @ centre
+    disc = b * b - (centre @ centre - R_GLASS ** 2)
+    hit = disc > 0
+    P = D * (b - np.sqrt(np.clip(disc, 0, None)))[..., None]
+    return D, hit, P, (P - centre) / R_GLASS
+
+
+def glass(char, col, dep, t, centre, cols, rows, aspect, flares):
+    if t < T_GLASS[0]:
+        return
+    D, hit, P, N = globe_cells(centre, cols, rows, aspect)
+    front = hit & (P[..., 2] < dep + 0.02)                      # not where the stand is in front of it
+    cosv = np.clip(-(D * N).sum(-1), 0, 1)
+
+    # the rim, drawn round from the bottom on both sides at once
+    ph = np.pad(hit, 1, constant_values=False)
+    rim = np.zeros_like(hit)
+    gx, gy = np.zeros((rows, cols)), np.zeros((rows, cols))
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            if dx == dy == 0:
+                continue
+            out = hit & ~ph[1 + dy:rows + 1 + dy, 1 + dx:cols + 1 + dx]
+            gx += dx * out
+            gy += dy * out
+            if dx == 0 or dy == 0:
+                rim |= out
+    # the rim comes up behind the swirl of light, as high as it has climbed
+    height = ((P + EYE_CAM) @ BASIS - (centre + EYE_CAM) @ BASIS)[..., 1]
+    up = (height - GLASS_FOOT) / (1 - GLASS_FOOT)               # 0 where the glass meets the stand, 1 at the top
+    prog = float(np.clip((t - T_GLASS[0]) / (T_GLASS[1] - T_GLASS[0]), 0, 1))
+    done = float(np.clip(1 - (t - T_GLASS[1]) / FLASH, 0, 1) ** 2) if t >= T_GLASS[1] else 0.0
+    head = np.exp(-((up - prog) / 0.06) ** 2) * (prog < 1)
+    drawn = rim & front & (up <= prog + 0.01)
+    k = 0.80 + 0.6 * head + 0.5 * done
+    ink = GLASS + (WHITE - GLASS) * np.clip(head + done, 0, 1)[..., None]
+    char[drawn] = outline_letter(gx, gy)[drawn]
+    col[drawn] = (ink * k[..., None])[drawn]
+
+
+    # when the swirl reaches the top it bursts like the star on the tree
+    burst = float(np.clip(1 - (t - T_GLASS[1]) / 1.0, 0, 1) ** 2) if t >= T_GLASS[1] else 0.0
+    if burst > 0.02:
+        top = centre + BASIS @ UP * R_GLASS                     # the top of the glass, in camera space
+        sx, sy, _ = project_cam(top[None], cols, rows, aspect)
+        flares.append(((int(sy[0]), int(sx[0])), int(3 + 12 * burst), 1.5 * burst, GOLD + (WHITE - GOLD) * burst, True))
+    shown = float(smooth((t - T_GLASS[1] + 0.2) / 0.8))
+    if shown <= 0:
+        return
+
+    # light in the edge of the glass, thickest near the rim
+    edge = front & ~rim & (cosv < 0.34)
+    fres = np.clip((0.34 - cosv) / 0.34, 0, 1) * shown
+    empty = char == 0
+    m = edge & empty & (fres > 0.55)
+    char[m] = C(".")
+    col[m] = GLASS * (0.22 * fres[m])[:, None]
+    m = edge & ~empty
+    col[m] += GLASS * (0.10 * fres[m])[:, None]
+
+    # a crescent of light along the upper left inside the rim
+    ang = np.degrees(np.arctan2(N[..., 1], N[..., 0]))
+    arc = front & ~rim & (cosv > 0.13) & (cosv < 0.24) & (ang > 105) & (ang < 200)
+    arc_k = np.sin(np.clip((ang - 105) / 95, 0, 1) * np.pi) * shown
+    m = arc & (arc_k > 0.25)
+    char[m] = slope_char(-N[..., 1], N[..., 0])[m]
+    col[m] = np.maximum(col[m], (WHITE * 0.85) * arc_k[m, None])
+
+
+# around the globe, as round the Christmas tree: snowy ground, stars, and snow falling
+
+def make_ground():
+    # snowy ground, sampled evenly in screen rows (uniform in 1 / distance)
+    rng = np.random.default_rng(11)
+    m = 14000
+    dist = 1 / rng.uniform(1 / 16, 1 / 1.4, m)
+    x = (rng.random(m) - 0.5) * dist * 0.62
+    p = np.stack([x, BASE_Y + 0.01 * rng.normal(0, 1, m), EYE[2] - dist], 1)
+    near = np.exp(-(p[:, 0] ** 2 + p[:, 2] ** 2) / 2.0)
+    lum = (0.16 + 0.28 * rng.random(m)) * (0.55 + 0.45 * np.exp(-dist / 9)) + 0.35 * near
+    return p, lum
+
+
+GROUND_P, GROUND_L = make_ground()
+GROUND_GLYPH = np.array([[C(p[j % len(p)]) for j in range(12)] for p in (".", "-.", "--=", "=-")])
+SKY = np.random.default_rng(5).random((320, 3))
+SNOWFALL = 1000                                 # flakes falling outside the globe
+OUTSIDE = np.random.default_rng(13).random((SNOWFALL, 5))
+_GROUND = {}
+
+
+def ground_layer(cols, rows, aspect):
+    # the ground never moves, so it is drawn once and kept
+    if (cols, rows) not in _GROUND:
+        sx, sy, z = project_cam(to_cam(GROUND_P), cols, rows, aspect)
+        ok = np.flatnonzero((sx >= 0) & (sx < cols) & (sy >= 0) & (sy < rows) & (z > 0.3))
+        order = ok[np.argsort(-z[ok])]
+        iy, ix = sy[order].astype(int), sx[order].astype(int)
+        lum = np.zeros((rows, cols))
+        lum[iy, ix] = GROUND_L[order]
+        h = HASH(rows, cols)
+        char = np.where(lum > 0, GROUND_GLYPH[np.clip((lum * 3.3).astype(int), 0, 3), h % 12], 0)
+        col = np.array([0.66, 0.74, 0.88]) * np.clip(0.25 + 0.75 * lum, 0, 1)[..., None] * (lum > 0)[..., None]
+        horizon = int(project_cam(to_cam(np.array([[0, BASE_Y, EYE[2] - 60]])), cols, rows, aspect)[1][0])
+        _GROUND[cols, rows] = char, col, horizon
+    return _GROUND[cols, rows]
+
+
+def snowfall(t, centre):
+    # falling snow outside the globe; none of it inside the glass
+    f = OUTSIDE
+    fy = 1.9 - (t * (0.14 + 0.20 * f[:, 2]) + f[:, 3] * 3.3) % 3.3
+    p = np.stack([-3.2 + 6.4 * f[:, 0] + 0.10 * np.sin(t * 0.9 + f[:, 4] * TAU), fy, -2.5 + 5.5 * f[:, 1]], 1)
+    k = (0.25 + 0.75 * f[:, 2] ** 2) * (np.linalg.norm(p - centre, axis=1) > R_GLASS + 0.04) * (fy > BASE_Y)
+    glyph = np.where(k < 0.45, C("."), np.where(k < 0.75, C("+"), C("*")))
+    return p, glyph, k
+
+def frame(t, cols, rows, aspect):
+    pts, flares, M, shift, T, info = scene(t, cols, rows, aspect)
+    char, col, dep = bodies(*pts, cols, rows, t)
+    centre = BASIS @ shift - EYE_CAM                            # the middle of the globe, in camera space
+    _, hit, P, _ = globe_cells(centre, cols, rows, aspect)
+
+    # the snowy ground and the stars, only where nothing else is
+    gch, gcol, horizon = ground_layer(cols, rows, aspect)
+    free = (char == 0) & ~hit & (gch > 0)
+    char[free], col[free] = gch[free], gcol[free] * smooth(t / 0.8)
+    sk_x, sk_y = (SKY[:, 0] * cols).astype(int), (SKY[:, 1] * max(horizon - 1, 1)).astype(int)
+    tw = 0.12 + 0.6 * np.clip(np.sin(t * (1 + 2 * SKY[:, 2]) + SKY[:, 2] * 50), 0, 1) ** 4
+    ok = (char[sk_y, sk_x] == 0) & ~hit[sk_y, sk_x]

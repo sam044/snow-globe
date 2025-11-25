@@ -1071,3 +1071,157 @@ def frame(t, cols, rows, aspect):
     sk_x, sk_y = (SKY[:, 0] * cols).astype(int), (SKY[:, 1] * max(horizon - 1, 1)).astype(int)
     tw = 0.12 + 0.6 * np.clip(np.sin(t * (1 + 2 * SKY[:, 2]) + SKY[:, 2] * 50), 0, 1) ** 4
     ok = (char[sk_y, sk_x] == 0) & ~hit[sk_y, sk_x]
+    sk_x, sk_y, tw = sk_x[ok], sk_y[ok], tw[ok]
+    char[sk_y, sk_x] = np.where(tw < 0.35, C("."), np.where(tw < 0.6, C("+"), C("*")))
+    col[sk_y, sk_x] = WHITE * tw[:, None]
+
+    # the snow in the water, the smoke, and the swirl of light that draws the glass
+    n_flakes = 0
+    to_world = lambda p: p @ T.T + (PIVOT - T @ PIVOT)
+    for p, size, k in flakes(t):
+        glyph = FLAKE_GLYPH[np.clip((size * 3).astype(int) - (size < 0.6), 0, 2)]
+        n_flakes += dots(char, col, dep, to_world(p), glyph, np.tile(FLAKE_INK, (len(p), 1)), k, cols, rows, aspect)
+    for p, glyph, rgb, k in smoke(t) + swirl(t, M, shift):
+        dots(char, col, dep, p, glyph, rgb, k, cols, rows, aspect)
+
+    glass(char, col, dep, t, centre, cols, rows, aspect, flares)
+
+    # snow falling outside, in front of the glass or round it
+    outside = np.where(hit & (P[..., 2] < dep), P[..., 2], dep) if t >= T_GLASS[0] else dep
+    p, glyph, k = snowfall(t, shift)
+    n_flakes += dots(char, col, outside, p, glyph, np.tile(WHITE, (len(p), 1)), k, cols, rows, aspect)
+
+    # flares: the top of the glass, the windows lighting up, the lantern
+    for p, reach, strength, rgb, always in flares:
+        if isinstance(p, tuple):
+            y, x = p
+            rays(char, col, y, x, reach, rgb, strength, force=True)
+            continue
+        sx, sy, z = project_cam(to_cam(np.asarray(p, float)[None]), cols, rows, aspect)
+        y, x = int(sy[0]), int(sx[0])
+        if 0 <= y < rows and 0 <= x < cols and (always is True or z[0] <= dep[y, x] + 0.08):
+            rays(char, col, y, x, reach, rgb, strength, force=always == "force")
+
+    # the greeting is lettered on top by the renderer, in big letters: clear a band for it
+    if t > T_MSG:
+        row, span = rows - (16 if rows > 90 else 7), int(len(MESSAGE) * MSG_CELLS) + 6     # below the stand
+        char[row - 1:row + 2, max((cols - span) // 2, 0):(cols + span) // 2] = 0
+        info["msg"] = (row, min(len(MESSAGE), int((t - T_MSG) * 10)))
+    info["flakes"] = n_flakes
+    info["letters"] = int((char > 0).sum())
+    return char, col, info
+
+# window
+
+TITLE = "ASCII Snow Globe"
+CW, CH, FONT_PX = 7, 10, 11
+COLS, ROWS = 112, 104
+W, H = COLS * CW, ROWS * CH
+MONO = "consolas,menlo,dejavusansmono,couriernew,monospace"
+HINT = "Space pause · R restart · S screenshot · Esc quit"
+DIM, ACCENT = (100, 110, 132), (150, 210, 255)
+
+
+class Renderer:
+    def __init__(self, cols=COLS, rows=ROWS, cw=CW, ch=CH, font_px=FONT_PX, hud_px=15, hint=True):
+        self.cols, self.rows, self.cw, self.ch = cols, rows, cw, ch
+        self.w, self.h = cols * cw, rows * ch
+        font = pygame.font.SysFont(MONO, font_px)
+        atlas = []
+        for code in range(32, 127):
+            s = pygame.Surface((cw, ch))
+            g = font.render(chr(code), True, (255, 255, 255))
+            s.blit(g, ((cw - g.get_width()) // 2, (ch - g.get_height()) // 2))
+            atlas.append(pygame.surfarray.array3d(s).transpose(1, 0, 2))
+        self.atlas = np.stack(atlas)                            # glyph, CH, CW, 3
+        self.art = pygame.Surface((self.w, self.h))
+        self.out = pygame.Surface((self.w, self.h))
+        self.small = pygame.font.SysFont(MONO, hud_px)
+        self.big = pygame.font.SysFont(MONO, int(font_px * 1.4))
+        self.hud_gap = int(hud_px * 1.45)
+        self.hint = hint
+
+    @staticmethod
+    def blur(src, size, radius):
+        small = pygame.transform.smoothscale(src, size)
+        if hasattr(pygame.transform, "gaussian_blur"):
+            small = pygame.transform.gaussian_blur(small, max(1, radius))
+        return small
+
+    def glow(self):
+        # a tight glow and a wide one; the wide one is made from the tight one
+        w, h = self.w, self.h
+        tight = self.blur(self.art, (w // 5, h // 5), 1)
+        wide = self.blur(tight, (w // 10, h // 10), 2)
+        for layer, amount in ((tight, 0.65), (wide, 0.42)):
+            layer = pygame.transform.smoothscale(layer, (w, h))
+            layer.fill((int(255 * amount),) * 3, special_flags=pygame.BLEND_MULT)
+            self.out.blit(layer, (0, 0), special_flags=pygame.BLEND_ADD)
+
+    def draw(self, t):
+        w, h = self.w, self.h
+        char, col, info = frame(t, self.cols, self.rows, w / h)
+        pygame.surfarray.blit_array(self.art, self.atlas[char].transpose(1, 3, 0, 2, 4).reshape(w, h, 3))
+        tint = pygame.surfarray.make_surface((np.clip(col, 0, 1) * 255).astype(np.uint8).transpose(1, 0, 2))
+        self.art.blit(pygame.transform.scale(tint, (w, h)), (0, 0), special_flags=pygame.BLEND_MULT)
+        if "msg" in info:                                       # typed out, the letters taking turns red, gold, green
+            row, shown = info["msg"]
+            adv = self.cw * MSG_CELLS
+            x0, y0 = (w - len(MESSAGE) * adv) / 2, row * self.ch + self.ch / 2
+            for i, ch in enumerate(MESSAGE[:shown]):
+                if ch != " ":
+                    tint = (RED, GOLD, GREEN)[(i // 2 + int(t * 1.5)) % 3] * (0.85 + 0.25 * np.sin(t * 5 + i))
+                    g = self.big.render(ch, True, tuple(int(c) for c in np.clip(tint, 0, 1) * 255))
+                    self.art.blit(g, (int(x0 + i * adv + (adv - g.get_width()) / 2), int(y0 - g.get_height() / 2)))
+        self.out.fill((4, 6, 12))
+        self.out.blit(self.art, (0, 0), special_flags=pygame.BLEND_ADD)
+        self.glow()
+        lines = [f"rotation {info['deg']:06.2f}°      lights {info['lights']:>3}      snowflakes {info['flakes']:>4}",
+                 f"letters {info['letters']:,}"]
+        if self.hint:
+            lines.append(HINT)
+        g = self.hud_gap
+        for i, text in enumerate(lines):
+            self.out.blit(self.small.render(text, True, DIM), (24, h - 18 - g * (len(lines) - i)))
+        tt = self.small.render(f"{'�' if int(t * 2) % 2 == 0 else ' '} t {t:05.2f}s", True, ACCENT)
+        self.out.blit(tt, (w - 24 - tt.get_width(), 20))
+        return self.out
+
+
+def window_size():
+    info = pygame.display.Info()
+    k = 1.0
+    if info.current_w > 0 and info.current_h > 0:
+        k = min(1.0, 0.88 * info.current_h / H, 0.95 * info.current_w / W)
+    return int(W * k), int(H * k)
+
+
+def main():
+    pygame.init()
+    size = window_size()
+    window = pygame.display.set_mode(size)
+    pygame.display.set_caption(TITLE)
+    renderer, clock = Renderer(), pygame.time.Clock()
+    t, paused = 0.0, False
+    screen = renderer.draw(t)
+    while True:
+        for e in pygame.event.get():
+            if e.type == pygame.QUIT or (e.type == pygame.KEYDOWN and e.key == pygame.K_ESCAPE):
+                pygame.quit()
+                return 0
+            if e.type == pygame.KEYDOWN and e.key == pygame.K_SPACE:
+                paused = not paused
+            if e.type == pygame.KEYDOWN and e.key == pygame.K_r:
+                t = 0.0
+            if e.type == pygame.KEYDOWN and e.key == pygame.K_s:
+                pygame.image.save(screen, str(Path(__file__).with_name(f"snow_globe_{int(time.time())}.png")))
+        dt = clock.tick(30) / 1000
+        if not paused:
+            t += min(dt, 1 / 15)
+            screen = renderer.draw(t)
+        window.blit(screen if size == (W, H) else pygame.transform.smoothscale(screen, size), (0, 0))
+        pygame.display.flip()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

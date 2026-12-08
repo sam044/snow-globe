@@ -681,7 +681,7 @@ def scene(t, cols, rows, aspect):
     # footprints: little hollows in shadow, until the snow from the shake fills them in, one by one
     m = upto(TAGGED[FOOT], nv)
     if len(m):
-        filled = t > T_SHAKE + 3.0 + 5.0 * ((GROUP[m] * 0.618) % 1)
+        filled = t > T_SHAKE + 2.0 + 3.0 * ((GROUP[m] * 0.618) % 1)
         glyph[m[filled]] = -1
         k = m[~filled]
         lum[k] *= 0.6

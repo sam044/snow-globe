@@ -1003,7 +1003,7 @@ def glass(char, col, dep, t, centre, cols, rows, aspect, flares):
 
     # a crescent of light along the upper left inside the rim
     ang = np.degrees(np.arctan2(N[..., 1], N[..., 0]))
-    arc = front & ~rim & (cosv > 0.13) & (cosv < 0.24) & (ang > 105) & (ang < 200)
+    arc = front & ~rim & (cosv > 0.13) & (cosv < 0.24) & (ang > 100) & (ang < 195)
     arc_k = np.sin(np.clip((ang - 105) / 95, 0, 1) * np.pi) * shown
     m = arc & (arc_k > 0.25)
     char[m] = slope_char(-N[..., 1], N[..., 0])[m]

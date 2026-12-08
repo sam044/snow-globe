@@ -850,7 +850,7 @@ def flakes(t):
 
 PUFF_EVERY, PUFF_LIFE = 0.10, 4.0               # a puff every 0.1 s, each living 4 s
 SMOKE_INK = np.array([0.84, 0.88, 0.96])        # brighter than the snow, so it reads against the stars
-SMOKE_DENSITY = 0.90                            # how solid each puff is (max brightness)
+SMOKE_DENSITY = 0.70                            # how solid each puff is (max brightness)
 SMOKE_GLYPH = np.array([C("."), C("o"), C("O"), C("o"), C(".")])
 
 

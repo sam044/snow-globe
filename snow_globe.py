@@ -379,7 +379,7 @@ def build():
 
         # icicles hanging from the eaves, the last thing the snow leaves
         for x0 in np.arange(-ROOF_X + 0.03, ROOF_X - 0.02, 0.05) + 0.015 * rng.random():
-            length = 0.025 + 0.05 * rng.random()
+            length = 0.020 + 0.035 * rng.random()
             dd = np.linspace(0, length, 8)
             t0 = T_SHAKE + 6.0 + 3.0 * rng.random()
             q.add(np.stack([np.full(8, x0), EAVE_Y - 0.006 - dd, np.full(8, side * (EAVE_Z - 0.004))], 1),

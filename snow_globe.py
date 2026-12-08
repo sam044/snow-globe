@@ -1183,7 +1183,7 @@ class Renderer:
         g = self.hud_gap
         for i, text in enumerate(lines):
             self.out.blit(self.small.render(text, True, DIM), (24, h - 18 - g * (len(lines) - i)))
-        tt = self.small.render(f"{'â—' if int(t * 2) % 2 == 0 else ' '} t {t:05.2f}s", True, ACCENT)
+        tt = self.small.render(f"{'ï¿½' if int(t * 2) % 2 == 0 else ' '} t {t:05.2f}s", True, ACCENT)
         self.out.blit(tt, (w - 24 - tt.get_width(), 20))
         return self.out
 
